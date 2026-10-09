@@ -1,0 +1,11 @@
+__pycache__/
+venv/
+outputs/
+evaluation_report.txt
+
+# huge raw videos (GitHub rejects files over 100 MB); keep a short sample in sample_inputs/
+*.MOV
+*.mov
+*.mp4
+*DJI_0012.MOV
+!sample_inputs/*
