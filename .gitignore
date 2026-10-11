@@ -9,3 +9,4 @@ evaluation_report.txt
 *.mp4
 *DJI_0012.MOV
 !sample_inputs/*
+*DJI_0012.mp4

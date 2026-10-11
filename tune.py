@@ -25,6 +25,7 @@ import smartpark as sp
 DELTAS = [8, 10, 12, 14, 18, 22]
 FOREIGNS = [0.04, 0.06, 0.08, 0.10, 0.12, 0.15, 0.20, 0.25, 0.30, 0.40]
 EDGES = [0.06, 0.08, 0.12, 0.18, 0.25]
+DETAILS = [0.06, 0.08, 0.10, 0.12, 0.14, 0.16, 0.18, 0.20, 0.25, 0.30, 0.40]
 
 
 def metrics(pred, truth):
@@ -100,6 +101,18 @@ def main():
     # kung parehas ang score, pilia ang mas konserbatibo (mas taas nga thresholds = mas gamay ang false positives)
     results.sort(key=lambda r: (r[0], r[1], r[4], r[5], r[6]), reverse=True)
 
+    # --- DETAIL rule (ang default): ang detail score wala magdepende sa delta ---
+    sc0 = all_scores[DELTAS[0]]
+    detail_rows = []
+    for dth in DETAILS:
+        pred = {sid: sc0[sid][2] > dth for sid in truth}
+        acc, prec, rec, f1, wrong = metrics(pred, truth)
+        detail_rows.append((f1, acc, prec, rec, dth, wrong))
+    print("\n=== DETAIL rule (default) ===")
+    print("  F1     Acc    Prec   Recall  detail")
+    for f1, acc, prec, rec, dth, _ in sorted(detail_rows, key=lambda r: (r[0], r[1]), reverse=True)[:5]:
+        print(f"  {f1:.3f}  {acc:.3f}  {prec:.3f}  {rec:.3f}   {dth}")
+    print("\n=== CLASSIC rule (edge + kolor) ===")
     print(f"\nSpaces nga na-label: {len(truth)}\nPinakamaayong 8 ka kombinasyon:")
     print("  F1     Acc    Prec   Recall  delta  foreign  edge")
     for f1, acc, prec, rec, d, fth, eth, _ in results[:8]:
@@ -107,7 +120,9 @@ def main():
 
     f1, acc, prec, rec, d, fth, eth, wrong = results[0]
     print(f"\nSayop gihapon sa pinakamaayo ({len(wrong)}): {sorted(wrong)}")
-    print(f"\nSulayi:\npython smartpark.py --source {args.source} --delta {d} --foreign {fth} --threshold {eth}")
+    print(f"\nSulayi (classic):\npython smartpark.py --source {args.source} --rule classic --delta {d} --foreign {fth} --threshold {eth}")
+    best_d = sorted(detail_rows, key=lambda r: (r[0], r[1]), reverse=True)[0][4]
+    print(f"Sulayi (detail):\npython smartpark.py --source {args.source} --detail {best_d}")
 
 
 if __name__ == "__main__":

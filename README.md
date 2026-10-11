@@ -4,10 +4,7 @@
 
 CSC 126 (Computer Vision) Midterm Project, Caraga State University, College of Computing and Information Sciences.
 
-**Team:** 
-Khaiel Aldren A. Nasani
-Daryle John Ruta
-Kenly Godiz
+**Team:** _add member names here (max 3)_
 
 ---
 
@@ -23,9 +20,9 @@ For every frame, and for every parking space we defined:
 
 1. **Stabilize the frame** (video only). The drone drifts in the wind, so each frame is aligned back to the first frame using ORB feature matching and RANSAC.
 2. **Warp the space.** The tilted parking slot is cut out with a perspective transform so every space becomes the same-size upright rectangle.
-3. **Collect two kinds of evidence:**
+3. **Collect two kinds of evidence** (the asphalt color is estimated locally, from the emptiest neighboring spaces, because wet and dry patches differ across a big lot):
    - **Edge ratio:** adaptive thresholding and morphology find edges and texture. Cars have a lot of them, plain asphalt doesn't.
-   - **Foreign-color ratio:** pixels are compared to the asphalt color in Lab color space. This helps with dark or plain-roofed cars that don't have many edges. The asphalt color is estimated automatically from the spaces that look emptiest.
+   - **Foreign-color ratio:** pixels are compared to the asphalt color in Lab color space. This helps with dark or plain-roofed cars that don't have many edges.
 4. **Smooth and classify.** Scores are averaged over the last few frames so the overlay doesn't flicker. If either score passes its threshold, the space is **occupied**.
 
 ### CSC 126 laboratory topics used
@@ -43,6 +40,9 @@ For every frame, and for every parking space we defined:
 .
 ├── smartpark.py        # main program (monitor + dashboard + evaluation)
 ├── select_spaces.py    # click tool to define the parking spaces
+├── tune.py             # finds the best thresholds using your labels.json
+├── evaluate_frames.py  # tests the same labels.json on many frames (checks drift and lighting)
+├── analyze_features.py # shows which image features separate occupied from vacant (for fixing wrong detections)
 ├── make_demo.py        # makes a fake parking lot for testing (see note below)
 ├── requirements.txt
 ├── spaces.json         # saved parking-space polygons (made by select_spaces.py)
@@ -93,6 +93,8 @@ python select_spaces.py --source sample_inputs/<video-name>
 - Do this for **every** space, occupied or vacant.
 - `u` = undo, `s` = save to `spaces.json`, `q` = quit.
 - Space IDs are numbered in the order you click them.
+- **Adding more spaces later:** if `spaces.json` already exists, the tool loads it and shows the old spaces in blue. Anything you click is added on top, in green, with the next free ID. Old spaces and their IDs never change, so your `labels.json` and `--baseline-ids` stay valid. Use `--fresh` if you really want to start over. A backup of the previous file is saved as `spaces.json.bak`.
+- `u` only undoes spaces added in the current session, so you can't accidentally delete old ones.
 
 **2. Run the monitor**
 
@@ -117,9 +119,11 @@ Then run with `--labels labels.json`. For an image it evaluates automatically. F
 | Key | Action |
 |---|---|
 | `SPACE` | pause / resume |
-| `d` | show / hide the **Space Analysis** window (shows `e` = edge ratio and `f` = foreign ratio per space) |
+| `d` | show / hide the **Space Analysis** window (shows `e` = edge ratio and `f` = foreign ratio per space). Scroll it with the slider at the bottom or the mouse wheel |
+| `-` / `=` | make the display window smaller / larger |
 | `s` | save a screenshot to `outputs/` |
 | `e` | evaluate the current frame (needs `--labels`) |
+| `l` | save `labels_draft.json` from the current result, so you only have to fix the wrong ones (check **every** space yourself) |
 | `q` / `ESC` | quit |
 
 ### Command-line options (smartpark.py)
@@ -129,15 +133,63 @@ Then run with `--labels labels.json`. For an image it evaluates automatically. F
 | `--source` | image or video path (required) |
 | `--spaces` | spaces file, default `spaces.json` |
 | `--labels` | manual labels file for evaluation |
-| `--threshold` | edge-ratio cutoff (default 0.12) |
-| `--foreign` | foreign-color-ratio cutoff (default 0.40) |
-| `--delta` | how different a pixel's color must be from the asphalt to count (default 14) |
+| `--rule detail` / `--rule classic` | how occupied is decided. `detail` (default) uses a texture score, `classic` uses the older edge and color rule |
+| `--detail 0.15` | cutoff for the detail score (default 0.15). Get the right number from `analyze_features.py` |
+| `--threshold` | edge-ratio cutoff, classic rule only (default 0.12) |
+| `--foreign` | foreign-color-ratio cutoff, classic rule only (default 0.40) |
+| `--delta` | how different a pixel's color must be from the asphalt to count, classic rule only (default 14) |
 | `--vacant-ids 21 22 23` | spaces you're sure are empty, used to estimate the asphalt color |
 | `--baseline-ids 26 43` | spaces that are empty in the first frame but have a marking, stain or shadow, so they don't get flagged as occupied |
-| `--speed 2` | play the video faster by processing every 2nd frame |
+| `--speed 2` | play the video faster by processing every 2nd frame (can look choppy on slow machines) |
+| `--analyze-every 3` | run the heavy space analysis every 3rd frame only (default 3). Video stays smooth and the red/green overlay updates a bit less often. Use `1` to analyze every frame |
+| `--scale 0.7` | size of the display window. Default is automatic, so it fits your screen. Screenshots and processing stay full size |
+| `--global-ref` | use one asphalt color for the whole lot instead of a local one per space |
 | `--no-stabilize` | turn off the drone drift correction |
 
+## Fixing wrong detections (false positives and false negatives)
+
+On our drone footage, wet dark patches on the asphalt look a lot like dark cars when you only look at brightness. Raising `--foreign` removes the empty-but-red spaces but also turns dark cars green, so one global threshold can't fix both. To see which features actually separate the two cases:
+
+```bash
+python analyze_features.py --source sample_inputs/<video-name> --labels labels.json
+```
+
+**What we found:** on our labeled spaces the **detail score** (normalized gradient energy: windows, roof edges and body lines give a car lots of local detail, while even dark wet asphalt stays smooth) separated occupied from vacant perfectly (AUC 1.000), and it beat the edge and color features. It is now the default rule (`--rule detail`). The old rule is still available as `--rule classic`.
+
+`labels.json` doesn't need all the spaces. About 60 to 100 spaces is enough, as long as it includes bright cars, dark cars, clean empty spaces, and empty spaces on wet asphalt. The script prints how well each feature separates occupied from vacant (AUC: 0.5 = useless, 1.0 = perfect), lists the current false positives and false negatives, and saves `features.csv`.
+
+**Testing on many frames.** Parked cars don't move for a while, so the labels from one frame stay valid on nearby frames. `evaluate_frames.py` checks them on many frames in one go (the drone drifts and the noise changes between frames):
+
+```bash
+python evaluate_frames.py --source sample_inputs/<video-name> --labels labels.json --detail 0.20 --baseline-ids 26 43
+```
+
+It prints accuracy, false positives and false negatives per frame, and flags spaces that are wrong again and again. If a car arrived or left between frames, the affected spaces will be wrong, so check those IDs in the video.
+
+## If the video is choppy
+
+The `FPS` counter under the dashboard shows what you're getting. To speed things up:
+
+1. Raise `--analyze-every` (for example 4). The overlay still follows the drone every frame, only the occupied/vacant decision refreshes less often.
+2. Don't use `--speed` unless you need it. Skipping frames makes motion look jumpy.
+3. Press `d` to hide the Space Analysis window while you present.
+4. Convert the raw 4K video to 1080p. Decoding 4K is slow, and this also makes the file small enough to commit:
+   ```bash
+   ffmpeg -i DJI_0012.MOV -vf scale=1920:-2 -c:v libx264 -crf 20 sample_inputs/lot_1080.mp4
+   ```
+   The saved spaces still line up because every frame is resized to the same width anyway.
+
 ## Tuning tips
+
+**Fastest way:** make a `labels.json` for one frame, then let `tune.py` try many combinations:
+
+```bash
+python tune.py --source sample_inputs/<video-name> --labels labels.json
+```
+
+It prints the best `--delta`, `--foreign` and `--threshold` and the command to run. Press `l` in `smartpark.py` to get a draft `labels.json` to correct instead of typing every space by hand. Then label a **second, different frame** and evaluate on that one, so the final numbers aren't tuned on their own answers (use `--frame N` in `tune.py` for the frame you labeled).
+
+Manual tuning:
 
 1. Press `d` and look at the `e` / `f` numbers. Empty spaces should be close to 0, cars should be clearly higher.
 2. Dark cars still showing as vacant? Lower `--foreign` (for example 0.08) or `--delta` (for example 10).

@@ -32,6 +32,7 @@ Run:
 Controls:
     q / ESC = gawas      s = save screenshot     d = show/hide analysis view (naay scroll slider / mouse wheel kung daghan ang spaces)
     e = evaluate (kung naay --labels)             SPACE = pause / resume
+    - / = = paghimo og mas gamay / mas dako ang display
     l = save labels_draft.json gikan sa kasamtangan nga resulta (para ayuhon nimo)
 """
 
@@ -61,6 +62,11 @@ VACANT_REF_FRACTION = 0.25 # ang pinakaubos nga 25% sa EDGE ratio gamiton isip r
 LOCAL_REF = True           # True = kada space naay kaugalingong asphalt reference gikan sa silingan niini
 NEIGHBORS = 30             # pila ka pinakaduol nga spaces ang gamiton para sa local reference
 LOCAL_EMPTY_FRACTION = 0.3 # sa mga silingan, ang pinakaubos nga 30% sa EDGE ratio ang gamiton
+RULE = "detail"            # "detail" = gamiton ang detail/texture score (default); "classic" = edge + kolor
+DETAIL_T = 0.15            # kung mas taas ani ang DETAIL score, occupied na (gikan sa analyze_features.py)
+EXTRA_FEATURES = False     # True = kuwentahon usab ang dugang nga features (para sa analyze_features.py)
+CHROMA_T = 6               # unsa kalayo ang chroma (a,b) gikan sa aspalto para maisip nga "may kolor"
+STAB_SCALE = 0.5           # gidak-on sa image nga gamiton sa stabilizer (0.5 = katunga)
 REF_SMOOTH = 0.1           # unsa kapaspas mo-update ang reference nga kolor sa aspalto (0-1)
 SMOOTH_FRAMES = 7          # average sa katapusang N frames para dili mag-flicker (video)
 
@@ -76,12 +82,45 @@ IMAGE_EXT = (".jpg", ".jpeg", ".png", ".bmp")
 GREEN = (0, 200, 0)
 RED = (0, 0, 255)
 WHITE = (255, 255, 255)
+YELLOW_T = (0, 220, 255)
 BLACK = (0, 0, 0)
 
 
 # ---------------------------------------------------------------
 # SOURCE HANDLING
 # ---------------------------------------------------------------
+def screen_size():
+    """Kuhaa ang screen size (width, height). Fallback = 1366x768 kung dili ma-detect."""
+    try:
+        import tkinter
+        root = tkinter.Tk()
+        root.withdraw()
+        size = root.winfo_screenwidth(), root.winfo_screenheight()
+        root.destroy()
+        return size
+    except Exception:
+        return 1366, 768
+
+
+def fit_scale(width, height, override=None):
+    """
+    Unsa ka gamay ang i-display aron mohaum sa screen (dili ma-cut off).
+    Dili mo-upscale (max 1.0) gawas kung naay --scale override.
+    Gi-reserve ang lugar para sa taskbar ug title bar.
+    """
+    if override:
+        return override
+    sw, sh = screen_size()
+    return min(1.0, (sw * 0.95) / width, (sh * 0.82) / height)
+
+
+def to_display(img, scale):
+    """I-resize ang kopya para sa display lang. Ang original (para sa screenshot) dili mausab."""
+    if abs(scale - 1.0) < 1e-3:
+        return img
+    return cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description="SmartPark - Parking Occupancy Monitor")
     parser.add_argument("--source", required=True,
@@ -101,6 +140,15 @@ def parse_args():
                              "i-save ang ilang itsura isip baseline para dili ma-false positive")
     parser.add_argument("--speed", type=int, default=1,
                         help="playback speed para sa video: 2 = proseso kada 2nd frame (x2 paspas)")
+    parser.add_argument("--rule", choices=["detail", "classic"], default="detail",
+                        help="detail = texture score (default); classic = edge + kolor (daan nga pamaagi)")
+    parser.add_argument("--detail", type=float, default=None,
+                        help="i-override ang DETAIL_T (threshold sa detail score)")
+    parser.add_argument("--scale", type=float, default=None,
+                        help="gidak-on sa display window (pananglitan 0.7). Default: awtomatiko aron mohaum sa screen")
+    parser.add_argument("--analyze-every", type=int, default=3,
+                        help="i-analyze ang spaces kada N ka frames (default 3). Mas taas = mas smooth ang video, "
+                             "apan mas hinay mo-update ang pula/berde")
     parser.add_argument("--global-ref", action="store_true",
                         help="gamiton ang usa ra ka asphalt color para sa tibuok lot (dili local)")
     parser.add_argument("--no-stabilize", action="store_true",
@@ -176,15 +224,22 @@ def to_gray(frame):
 # ---------------------------------------------------------------
 # d. IMAGE ANALYSIS AND TRANSFORMATION  +  b. IMAGE SEGMENTATION
 # ---------------------------------------------------------------
+_matrix_cache = {}   # {polygon bytes: perspective matrix} -- dili mausab ang polygon, mao nga usa ra ang kuwenta
+
+
 def warp_space(img, polygon):
     """
     Perspective transform: himoong tul-id nga rectangle ang tilted nga parking space
     aron parehas ang gidak-on sa tanan, ug dali ma-analyze.
-    Mo-work sa gray o kolor nga image.
+    Mo-work sa gray, kolor, o multi-channel (hangtod 4) nga image.
     """
-    dst = np.array([[0, 0], [WARP_W - 1, 0],
-                    [WARP_W - 1, WARP_H - 1], [0, WARP_H - 1]], dtype="float32")
-    matrix = cv2.getPerspectiveTransform(polygon, dst)
+    key = polygon.tobytes()
+    matrix = _matrix_cache.get(key)
+    if matrix is None:
+        dst = np.array([[0, 0], [WARP_W - 1, 0],
+                        [WARP_W - 1, WARP_H - 1], [0, WARP_H - 1]], dtype="float32")
+        matrix = cv2.getPerspectiveTransform(polygon, dst)
+        _matrix_cache[key] = matrix
     warped = cv2.warpPerspective(img, matrix, (WARP_W, WARP_H))
 
     # i-crop ang kilid (INSET) aron dili mahilambigit ang painted lines
@@ -195,12 +250,12 @@ def warp_space(img, polygon):
 def edge_analysis(gray_crop):
     """
     EDGE evidence:
-    - median blur para limpyo
+    - median blur (3x3) para limpyo; mas paspas kay sa 5x5
     - adaptive threshold (inverse) -> puti ang edges/texture
     - morphological close para ma-konek ang gisi-gisi nga edges
     Mo-return og (white_ratio, threshold_image).
     """
-    crop = cv2.medianBlur(gray_crop, 5)
+    crop = cv2.medianBlur(gray_crop, 3)
     thresh = cv2.adaptiveThreshold(crop, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
                                    cv2.THRESH_BINARY_INV, BLOCK_SIZE, C_CONST)
     kernel = np.ones((3, 3), np.uint8)
@@ -252,25 +307,30 @@ class Stabilizer:
     """
 
     def __init__(self, ref_frame):
-        self.orb = cv2.ORB_create(3000)
+        self.orb = cv2.ORB_create(1200)    # gamay nga features + gamay nga image = paspas ang matching
         self.matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
-        gray = cv2.cvtColor(ref_frame, cv2.COLOR_BGR2GRAY)
-        self.ref_kp, self.ref_des = self.orb.detectAndCompute(gray, None)
+        self.ref_kp, self.ref_des = self.orb.detectAndCompute(self._small_gray(ref_frame), None)
         self.last_M = np.array([[1, 0, 0], [0, 1, 0]], dtype=np.float32)
         self.locked = True
+
+    @staticmethod
+    def _small_gray(frame):
+        """Grayscale ug i-half ang gidak-on; 3x mas paspas ang ORB, igo ra gihapon ang katukma sa drift."""
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        return cv2.resize(gray, None, fx=STAB_SCALE, fy=STAB_SCALE, interpolation=cv2.INTER_AREA)
 
     def align(self, frame):
         """Mo-return og (aligned frame, locked). locked=False kung wala ma-match ug gigamit ang last nga transform."""
         h, w = frame.shape[:2]
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        kp, des = self.orb.detectAndCompute(gray, None)
+        kp, des = self.orb.detectAndCompute(self._small_gray(frame), None)
         self.locked = False
 
         if des is not None and self.ref_des is not None:
             matches = sorted(self.matcher.match(des, self.ref_des), key=lambda m: m.distance)[:400]
             if len(matches) >= 20:
-                src = np.float32([kp[m.queryIdx].pt for m in matches])
-                dst = np.float32([self.ref_kp[m.trainIdx].pt for m in matches])
+                # i-balik sa tibuok gidak-on ang coordinates (÷ STAB_SCALE) aron ang transform para sa full frame
+                src = np.float32([kp[m.queryIdx].pt for m in matches]) / STAB_SCALE
+                dst = np.float32([self.ref_kp[m.trainIdx].pt for m in matches]) / STAB_SCALE
                 M, inliers = cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC,
                                                          ransacReprojThreshold=3.0)
                 # sanity check: igo nga inliers ug dili grabe ang scale
@@ -334,7 +394,7 @@ def draw_dashboard(frame, total, occupied, locked=None):
 def build_analysis_view(masks, scores, status, cols=10):
     """
     Grid sa segmentation sa matag space (edges OR foreign-color mask).
-    Ubos sa matag tile: e = EDGE ratio, f = FOREIGN ratio.
+    Ubos sa matag tile: d = DETAIL score (gamiton sa default nga rule), e = EDGE ratio, f = FOREIGN ratio.
     Maayo ni para sa demo, tuning, ug documentation screenshots.
     """
     tiles = []
@@ -344,7 +404,8 @@ def build_analysis_view(masks, scores, status, cols=10):
         color = RED if status[sid] else GREEN
         cv2.rectangle(tile, (0, 0), (79, 99), color, 2)
         cv2.putText(tile, f"#{sid}", (4, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1)
-        e, f = scores[sid]
+        e, f, d = scores[sid]
+        cv2.putText(tile, f"d{d:.2f}", (4, 80), cv2.FONT_HERSHEY_SIMPLEX, 0.38, YELLOW_T, 1)
         cv2.putText(tile, f"e{e:.2f} f{f:.2f}", (4, 94), cv2.FONT_HERSHEY_SIMPLEX, 0.38, WHITE, 1)
         tiles.append(tile)
 
@@ -491,31 +552,80 @@ def update_local_refs(spaces, lab_crops, edge_ratio, state):
         state["local_ref"][sid] = ref if prev is None else (1 - REF_SMOOTH) * prev + REF_SMOOTH * ref
 
 
-def process_frame(frame, spaces, history, state, stabilizer=None, vacant_ids=None,
-                  baseline_ids=None):
+def detail_feature(gray_crop):
     """
-    Tibuok pipeline para sa usa ka frame.
-    history = {id: {"edge": deque, "foreign": deque}} para sa smoothing.
-    state   = dict nga nagdala sa asphalt reference (EMA) ug sa per-space baselines.
-    baseline_ids = mga space nga vacant sa unang frame; ang ilang kaugalingong itsura ang
-                   gamiton nga reference (cancel sa painted marking, mantsa, anino).
-    Mo-return og (annotated frame, status dict, scores dict, masks dict).
+    DETAIL score = gradient energy (Sobel) sa space, gi-normalize sa brightness.
+    Ang sakyanan naay detalye (bintana, atop, gilid), bisan ngitngit; ang aspalto, bisan basa,
+    hapsay ug patag. Mao ni ang labing maayo nga feature sa analyze_features.py (AUC ~1.0).
     """
-    frame = resize_frame(frame)
+    g = cv2.GaussianBlur(gray_crop, (5, 5), 0).astype(np.float32)
+    gx, gy = cv2.Sobel(g, cv2.CV_32F, 1, 0), cv2.Sobel(g, cv2.CV_32F, 0, 1)
+    return float(np.sqrt(gx ** 2 + gy ** 2).mean() / (g.mean() + 10.0))
 
-    # 0. i-align sa reference frame kung drone video (stabilization)
-    locked = None
-    if stabilizer is not None:
-        frame, locked = stabilizer.align(frame)
 
+def extra_features(fmask, lab_crop, reference, gray_crop):
+    """
+    Dugang nga ebidensya aron mailhan ang NGITNGIT NGA SAKYANAN gikan sa BASA NGA ASPALTO
+    (parehas silang ngitngit, mao nga dili igo ang brightness ra).
+    Mo-return og dict:
+      f_center  = foreign ratio sa tungatunga nga bahin (ang sakyanan naa sa tunga)
+      blob_frac = gidak-on sa pinakadako nga foreign blob (kompara sa tibuok space)
+      solidity  = area / convex-hull area sa blob (patag/compact = taas; guot-guot = ubos)
+      chroma_f  = pila ka pixels ang lahi ang KOLOR (a,b), dili lang brightness; ang basa nga aspalto neutral gihapon
+      dL        = average nga kausaban sa brightness (signed) gikan sa aspalto
+      detail    = gradient energy (Sobel) nga gi-normalize sa brightness; ang sakyanan naay detalye (bintana, atop)
+    """
+    h, w = fmask.shape
+    total = float(fmask.size)
+
+    # largest connected blob sa foreign mask
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(fmask, connectivity=8)
+    blob_frac, solidity = 0.0, 0.0
+    if n > 1:
+        areas = stats[1:, cv2.CC_STAT_AREA]
+        k = 1 + int(np.argmax(areas))
+        blob_frac = float(areas.max()) / total
+        blob = (labels == k).astype(np.uint8)
+        contours, _ = cv2.findContours(blob, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        cnt = max(contours, key=cv2.contourArea)
+        hull_area = cv2.contourArea(cv2.convexHull(cnt))
+        solidity = float(cv2.contourArea(cnt)) / hull_area if hull_area > 0 else 0.0
+
+    # tungatunga nga bahin (gawas ang kilid)
+    y0, y1, x0, x1 = int(h * 0.15), int(h * 0.85), int(w * 0.2), int(w * 0.8)
+    f_center = cv2.countNonZero(fmask[y0:y1, x0:x1]) / float((y1 - y0) * (x1 - x0))
+
+    # kolor (chroma) ug brightness nga kausaban
+    diff = lab_crop.astype(np.float32) - reference
+    chroma = np.sqrt(diff[..., 1] ** 2 + diff[..., 2] ** 2)
+    chroma_f = float((chroma > CHROMA_T).mean())
+    dL = float(diff[..., 0].mean())
+
+    detail = detail_feature(gray_crop)
+
+    return {"f_center": f_center, "blob_frac": blob_frac, "solidity": solidity,
+            "chroma_f": chroma_f, "dL": dL, "detail": detail}
+
+
+def analyze_frame(frame, spaces, history, state, vacant_ids=None, baseline_ids=None):
+    """
+    Ang bug-at nga bahin: analysis sa matag space (edges + kolor + classification).
+    Mo-return og (status dict, scores dict, masks dict).
+    """
     gray = to_gray(frame)
     lab = cv2.cvtColor(cv2.GaussianBlur(frame, (5, 5), 0), cv2.COLOR_BGR2LAB)
 
     # 1. EDGE evidence sa matag space, ug i-save ang Lab crops
-    lab_crops, edge_ratio, edge_mask = {}, {}, {}
+    # gray + Lab i-merge sa 4-channel image aron usa ra ka warp kada space (mas paspas)
+    stack = cv2.merge([gray, lab[..., 0], lab[..., 1], lab[..., 2]])
+    lab_crops, gray_crops, edge_ratio, edge_mask = {}, {}, {}, {}
     for sid, poly in spaces.items():
-        lab_crops[sid] = warp_space(lab, poly)
-        edge_ratio[sid], edge_mask[sid] = edge_analysis(warp_space(gray, poly))
+        crop = warp_space(stack, poly)
+        lab_crops[sid] = np.ascontiguousarray(crop[..., 1:4])
+        gray_crops[sid] = np.ascontiguousarray(crop[..., 0])
+        edge_ratio[sid], edge_mask[sid] = edge_analysis(gray_crops[sid])
+
+    detail_raw = {sid: detail_feature(gray_crops[sid]) for sid in spaces}
 
     # 2. Kolor sa aspalto (i-smooth sa taliwala sa frames para stable)
     asphalt = estimate_asphalt(lab_crops, edge_ratio, vacant_ids)
@@ -533,33 +643,75 @@ def process_frame(frame, spaces, history, state, stabilizer=None, vacant_ids=Non
     if baseline_ids and "baseline" not in state:
         # i-save ang Lab crop UG ang edge mask (dilated gamay para sa tolerance sa gamay nga uyog)
         grow = np.ones((5, 5), np.uint8)
-        state["baseline"] = {sid: (lab_crops[sid].copy(), cv2.dilate(edge_mask[sid], grow))
+        state["baseline"] = {sid: (lab_crops[sid].copy(), cv2.dilate(edge_mask[sid], grow), detail_raw[sid])
                              for sid in baseline_ids if sid in lab_crops}
     baselines = state.get("baseline", {})
 
     # 3. FOREIGN evidence + final classification
     status, scores, masks = {}, {}, {}
+    feats = {}
     for sid in spaces:
         # kung naay baseline ang space, kini ang itandi; kung wala, ang general nga asphalt color
         if sid in baselines:
-            reference, base_edges = baselines[sid]
+            reference, base_edges, base_detail = baselines[sid]
             # edges nga naa na sa baseline (marking/mantsa) i-ignore; ang bag-o ra ang isipon
             emask = cv2.bitwise_and(edge_mask[sid], cv2.bitwise_not(base_edges))
             edge_now = cv2.countNonZero(emask) / float(emask.size)
+            detail_now = max(0.0, detail_raw[sid] - base_detail)   # i-cancel ang detail nga naa na sa baseline (marking)
         else:
             reference = state.get("local_ref", {}).get(sid, state["asphalt"]) if use_local else state["asphalt"]
             emask, edge_now = edge_mask[sid], edge_ratio[sid]
+            detail_now = detail_raw[sid]
         foreign, fmask = foreign_analysis(lab_crops[sid], reference)
 
         # temporal smoothing: average sa katapusang frames
         history[sid]["edge"].append(edge_now)
         history[sid]["foreign"].append(foreign)
+        history[sid].setdefault("detail", deque(maxlen=SMOOTH_FRAMES)).append(detail_now)
         e = sum(history[sid]["edge"]) / len(history[sid]["edge"])
         f = sum(history[sid]["foreign"]) / len(history[sid]["foreign"])
+        d = sum(history[sid]["detail"]) / len(history[sid]["detail"])
 
-        scores[sid] = (e, f)
+        scores[sid] = (e, f, d)
         masks[sid] = cv2.bitwise_or(emask, fmask)
-        status[sid] = (e > OCCUPIED_RATIO) or (f > FOREIGN_RATIO)
+        if RULE == "detail":
+            status[sid] = d > DETAIL_T
+        else:
+            status[sid] = (e > OCCUPIED_RATIO) or (f > FOREIGN_RATIO)
+
+        if EXTRA_FEATURES:
+            feats[sid] = extra_features(fmask, lab_crops[sid], reference, gray_crops[sid])
+            feats[sid]["e"], feats[sid]["f"] = e, f
+    state["features"] = feats
+    return status, scores, masks
+
+
+def process_frame(frame, spaces, history, state, stabilizer=None, vacant_ids=None,
+                  baseline_ids=None, analyze=True):
+    """
+    Tibuok pipeline para sa usa ka frame.
+    history = {id: {"edge": deque, "foreign": deque}} para sa smoothing.
+    state   = dict nga nagdala sa asphalt reference (EMA) ug sa per-space baselines.
+    baseline_ids = mga space nga vacant sa unang frame; ang ilang kaugalingong itsura ang
+                   gamiton nga reference (cancel sa painted marking, mantsa, anino).
+    analyze = False -> laktawan ang bug-at nga analysis ug gamiton ang katapusang resulta
+              (para smooth ang video); ang stabilization ug drawing mo-padayon kada frame.
+    Mo-return og (annotated frame, status dict, scores dict, masks dict).
+    """
+    frame = resize_frame(frame)
+
+    # 0. i-align sa reference frame kung drone video (stabilization)
+    locked = None
+    if stabilizer is not None:
+        frame, locked = stabilizer.align(frame)
+
+    # 1-3. analysis (kada N ka frames lang kung analyze_every > 1)
+    if analyze or "last" not in state:
+        state["last"] = analyze_frame(frame, spaces, history, state, vacant_ids, baseline_ids)
+        state["analyzed"] = True
+    else:
+        state["analyzed"] = False
+    status, scores, masks = state["last"]
 
     out = draw_spaces(frame, spaces, status)
     out = draw_dashboard(out, len(spaces), sum(status.values()), locked)
@@ -567,7 +719,7 @@ def process_frame(frame, spaces, history, state, stabilizer=None, vacant_ids=Non
 
 
 def main():
-    global OCCUPIED_RATIO, FOREIGN_RATIO, DELTA_T, FRAME_WIDTH, LOCAL_REF
+    global OCCUPIED_RATIO, FOREIGN_RATIO, DELTA_T, FRAME_WIDTH, LOCAL_REF, ANALYSIS_VIEW_H, RULE, DETAIL_T
     args = parse_args()
     if args.threshold is not None:
         OCCUPIED_RATIO = args.threshold
@@ -577,6 +729,11 @@ def main():
         DELTA_T = args.delta
     if args.global_ref:
         LOCAL_REF = False
+    RULE = args.rule
+    if args.detail is not None:
+        DETAIL_T = args.detail
+    # ayaw ipalapas ang analysis window sa screen
+    ANALYSIS_VIEW_H = min(ANALYSIS_VIEW_H, int(screen_size()[1] * 0.72))
 
     if not os.path.exists(args.spaces):
         print(f"Wala ang {args.spaces}. Padagana una ang select_spaces.py.")
@@ -608,7 +765,9 @@ def main():
 
     paused, show_debug, ended = False, True, False
     frame_no = 0
-    out = status = scores = masks = None
+    out = status = scores = masks = grid = None
+    fps, last_t = 0.0, time.time()
+    disp_scale = None          # i-set sa unang frame
 
     while True:
         if not paused and not ended:
@@ -626,16 +785,36 @@ def main():
                     print("Tapos na ang video. Pindota ang 'q' para gawas.")
                     continue
             frame_no += 1
+            raw_frame = (frame_no - 1) * max(args.speed, 1) + 1   # tinuod nga frame number sa video
+            # image = kanunay i-analyze; video = kada N ka frames
+            do_analyze = static_image is not None or (frame_no - 1) % max(args.analyze_every, 1) == 0
             out, status, scores, masks = process_frame(
-                frame, spaces, history, state, stabilizer, args.vacant_ids, args.baseline_ids)
+                frame, spaces, history, state, stabilizer, args.vacant_ids, args.baseline_ids, do_analyze)
+
+            # FPS (smoothed) -- ipakita sa ilawom sa dashboard
+            now = time.time()
+            fps = 0.9 * fps + 0.1 * (1.0 / max(now - last_t, 1e-6)) if fps else 1.0 / max(now - last_t, 1e-6)
+            last_t = now
+            cv2.putText(out, f"FPS: {fps:.0f}", (12, 168), cv2.FONT_HERSHEY_SIMPLEX, 0.5, WHITE, 1)
+            cv2.putText(out, f"Frame: {raw_frame}", (12, 188), cv2.FONT_HERSHEY_SIMPLEX, 0.5, WHITE, 1)
+
+            # i-rebuild lang ang analysis grid kung bag-o ang analysis
+            if state.get("analyzed") or grid is None:
+                grid = build_analysis_view(masks, scores, status)
 
             # sa image mode, auto-evaluate sa una nga frame kung naay labels
             if static_image is not None and frame_no == 1 and args.labels:
                 evaluate(status, args.labels, args.source, frame_no)
 
-        cv2.imshow("SmartPark", out)
+        # i-fit sa screen (display ra; ang screenshot ug processing full-size gihapon)
+        if disp_scale is None:
+            disp_scale = fit_scale(out.shape[1], out.shape[0], args.scale)
+            cv2.namedWindow("SmartPark")
+            cv2.moveWindow("SmartPark", 0, 0)            # ibutang sa top-left aron makita ang title bar
+            print(f"Display scale: {disp_scale:.2f} (usba gamit ang --scale, o '-' ug '=' nga keys)")
+        cv2.imshow("SmartPark", to_display(out, disp_scale))
         if show_debug:
-            show_analysis(build_analysis_view(masks, scores, status))
+            show_analysis(grid)
 
         # image = 30ms para dili mag-hog sa CPU; video = 1ms para dili madugangan ang kahinay
         key = cv2.waitKey(30 if static_image is not None else 1) & 0xFF
@@ -651,16 +830,22 @@ def main():
             os.makedirs(SCREENSHOT_DIR, exist_ok=True)
             path = os.path.join(SCREENSHOT_DIR, datetime.now().strftime("smartpark_%Y%m%d_%H%M%S.png"))
             cv2.imwrite(path, out)
-            print("Saved:", path)
+            print(f"Saved: {path} (frame {raw_frame})")
+        elif key == ord("-"):                  # paghimo og mas gamay ang display
+            disp_scale = max(0.2, disp_scale * 0.9)
+        elif key == ord("=") or key == ord("+"):   # paghimo og mas dako ang display
+            disp_scale = min(2.0, disp_scale * 1.1)
         elif key == ord("l"):
             # draft labels gikan sa kasamtangan nga resulta; i-CHECK ug ayuha ang sayop nga mano-mano
             draft = {str(sid): ("occupied" if status[sid] else "vacant") for sid in sorted(status)}
             with open("labels_draft.json", "w", encoding="utf-8") as f:
                 json.dump(draft, f, indent=2)
-            print("Na-save ang labels_draft.json. Susiha ang matag space ug ayuha ang sayop, dayon i-rename ngadto sa labels.json.")
+            print(f"Na-save ang labels_draft.json para sa FRAME {raw_frame}. "
+                  f"Susiha ang matag space ug ayuha ang sayop, dayon i-rename ngadto sa labels.json. "
+                  f"Para sa tune.py / analyze_features.py gamita ang --frame {raw_frame}")
         elif key == ord("e"):
             if args.labels:
-                evaluate(status, args.labels, args.source, frame_no)
+                evaluate(status, args.labels, args.source, raw_frame)
             else:
                 print("Walay --labels file para sa evaluation.")
 
