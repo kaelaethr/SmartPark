@@ -30,8 +30,9 @@ Run:
     python smartpark.py --source sample_inputs/lot.mp4
 
 Controls:
-    q / ESC = gawas      s = save screenshot     d = show/hide analysis view
+    q / ESC = gawas      s = save screenshot     d = show/hide analysis view (naay scroll slider / mouse wheel kung daghan ang spaces)
     e = evaluate (kung naay --labels)             SPACE = pause / resume
+    l = save labels_draft.json gikan sa kasamtangan nga resulta (para ayuhon nimo)
 """
 
 import argparse
@@ -57,8 +58,14 @@ FOREIGN_RATIO = 0.40       # kung mas taas ani ang FOREIGN ratio, occupied na
 DELTA_T = 14               # unsa kalayo (Lab distance) ang kolor gikan sa aspalto para maisip nga "lahi"
 L_WEIGHT = 0.5             # gamayon ang epekto sa brightness (L) aron dili ma-fool sa shadow/basa nga aspalto
 VACANT_REF_FRACTION = 0.25 # ang pinakaubos nga 25% sa EDGE ratio gamiton isip reference sa aspalto
+LOCAL_REF = True           # True = kada space naay kaugalingong asphalt reference gikan sa silingan niini
+NEIGHBORS = 30             # pila ka pinakaduol nga spaces ang gamiton para sa local reference
+LOCAL_EMPTY_FRACTION = 0.3 # sa mga silingan, ang pinakaubos nga 30% sa EDGE ratio ang gamiton
 REF_SMOOTH = 0.1           # unsa kapaspas mo-update ang reference nga kolor sa aspalto (0-1)
 SMOOTH_FRAMES = 7          # average sa katapusang N frames para dili mag-flicker (video)
+
+ANALYSIS_WINDOW = "Space Analysis"
+ANALYSIS_VIEW_H = 800      # taas sa makita nga bahin sa analysis window (ang lapas ma-scroll)
 
 SCREENSHOT_DIR = "outputs"
 REPORT_FILE = "evaluation_report.txt"
@@ -94,6 +101,8 @@ def parse_args():
                              "i-save ang ilang itsura isip baseline para dili ma-false positive")
     parser.add_argument("--speed", type=int, default=1,
                         help="playback speed para sa video: 2 = proseso kada 2nd frame (x2 paspas)")
+    parser.add_argument("--global-ref", action="store_true",
+                        help="gamiton ang usa ra ka asphalt color para sa tibuok lot (dili local)")
     parser.add_argument("--no-stabilize", action="store_true",
                         help="i-off ang drone drift correction")
     parser.add_argument("--labels", default=None,
@@ -399,6 +408,89 @@ def evaluate(status, labels_path, source, frame_no):
 # ---------------------------------------------------------------
 # PIPELINE PER FRAME
 # ---------------------------------------------------------------
+# state sa scrolling sa Space Analysis window
+scroll = {"y": 0, "max": 0, "open": False}
+
+
+def on_scroll_bar(value):
+    """Callback sa slider: i-save ang bag-ong scroll position."""
+    scroll["y"] = value
+
+
+def on_analysis_mouse(event, x, y, flags, param):
+    """Mouse wheel scroll sulod sa analysis window."""
+    if event == cv2.EVENT_MOUSEWHEEL:
+        # positive ang delta kung pataas ang wheel
+        if hasattr(cv2, "getMouseWheelDelta"):
+            up = cv2.getMouseWheelDelta(flags) > 0
+        else:
+            up = flags > 0
+        new_y = int(np.clip(scroll["y"] + (-100 if up else 100), 0, scroll["max"]))
+        scroll["y"] = new_y
+        cv2.setTrackbarPos("scroll", ANALYSIS_WINDOW, new_y)    # i-sync ang slider
+
+
+def show_analysis(grid):
+    """
+    Ipakita ang analysis grid. Kung taas kaayo (daghang spaces), 800px ra ang makita
+    ug naay slider ug mouse wheel para mo-scroll.
+    """
+    scroll["max"] = max(0, grid.shape[0] - ANALYSIS_VIEW_H)
+    if not scroll["open"]:
+        cv2.namedWindow(ANALYSIS_WINDOW)
+        if scroll["max"] > 0:
+            cv2.createTrackbar("scroll", ANALYSIS_WINDOW, scroll["y"], scroll["max"], on_scroll_bar)
+            cv2.setMouseCallback(ANALYSIS_WINDOW, on_analysis_mouse)
+        scroll["open"] = True
+    y = min(scroll["y"], scroll["max"])
+    cv2.imshow(ANALYSIS_WINDOW, grid[y:y + ANALYSIS_VIEW_H])
+
+
+def close_analysis():
+    """Isira ang analysis window (para ma-recreate ang slider sa sunod nga pag-open)."""
+    cv2.destroyWindow(ANALYSIS_WINDOW)
+    scroll["open"] = False
+
+
+def build_neighbors(spaces):
+    """
+    Para sa matag space, pangitaa ang NEIGHBORS ka pinakaduol nga spaces (base sa centroid).
+    Gamiton ni para sa LOCAL asphalt reference: ang aspalto lahi-lahi ang kolor sa lot
+    (basa/uga, anino), mao nga ang silingan ra ang itandi.
+    """
+    ids = list(spaces)
+    centers = np.array([spaces[i].mean(axis=0) for i in ids])
+    neighbors = {}
+    for k, sid in enumerate(ids):
+        dist = np.linalg.norm(centers - centers[k], axis=1)
+        order = np.argsort(dist)[1:NEIGHBORS + 1]          # [1:] aron dili iapil ang kaugalingon
+        neighbors[sid] = [ids[j] for j in order]
+    return neighbors
+
+
+def update_local_refs(spaces, lab_crops, edge_ratio, state):
+    """
+    Kuwentahon ang local asphalt color sa matag space:
+    1. representative nga kolor sa matag space (median sa subsampled pixels)
+    2. sa mga silingan, pilia ang pinakaubos ang EDGE ratio (lagmit walay sakyanan)
+    3. median sa ilang kolor = local reference, dayon i-smooth sa taliwala sa frames
+    """
+    if "neighbors" not in state:
+        state["neighbors"] = build_neighbors(spaces)
+        state["local_ref"] = {}
+    reps = {sid: np.median(lab_crops[sid][::4, ::4].reshape(-1, 3), axis=0).astype(np.float32)
+            for sid in spaces}
+    for sid in spaces:
+        near = state["neighbors"][sid]
+        if len(near) < 5:
+            continue                                        # kulang ang silingan; gamiton ang global
+        ordered = sorted(near, key=lambda n: edge_ratio[n])
+        pick = ordered[:max(3, int(len(ordered) * LOCAL_EMPTY_FRACTION))]
+        ref = np.median(np.array([reps[n] for n in pick]), axis=0).astype(np.float32)
+        prev = state["local_ref"].get(sid)
+        state["local_ref"][sid] = ref if prev is None else (1 - REF_SMOOTH) * prev + REF_SMOOTH * ref
+
+
 def process_frame(frame, spaces, history, state, stabilizer=None, vacant_ids=None,
                   baseline_ids=None):
     """
@@ -432,6 +524,11 @@ def process_frame(frame, spaces, history, state, stabilizer=None, vacant_ids=Non
     else:
         state["asphalt"] = (1 - REF_SMOOTH) * state["asphalt"] + REF_SMOOTH * asphalt
 
+    # 2a. Local asphalt reference kada space (dili ni gamiton kung naay --vacant-ids o --global-ref)
+    use_local = LOCAL_REF and not vacant_ids
+    if use_local:
+        update_local_refs(spaces, lab_crops, edge_ratio, state)
+
     # 2b. Baseline: sa unang frame ra, i-save ang crop sa mga vacant nga space nga naay marking/mantsa
     if baseline_ids and "baseline" not in state:
         # i-save ang Lab crop UG ang edge mask (dilated gamay para sa tolerance sa gamay nga uyog)
@@ -450,7 +547,8 @@ def process_frame(frame, spaces, history, state, stabilizer=None, vacant_ids=Non
             emask = cv2.bitwise_and(edge_mask[sid], cv2.bitwise_not(base_edges))
             edge_now = cv2.countNonZero(emask) / float(emask.size)
         else:
-            reference, emask, edge_now = state["asphalt"], edge_mask[sid], edge_ratio[sid]
+            reference = state.get("local_ref", {}).get(sid, state["asphalt"]) if use_local else state["asphalt"]
+            emask, edge_now = edge_mask[sid], edge_ratio[sid]
         foreign, fmask = foreign_analysis(lab_crops[sid], reference)
 
         # temporal smoothing: average sa katapusang frames
@@ -469,7 +567,7 @@ def process_frame(frame, spaces, history, state, stabilizer=None, vacant_ids=Non
 
 
 def main():
-    global OCCUPIED_RATIO, FOREIGN_RATIO, DELTA_T, FRAME_WIDTH
+    global OCCUPIED_RATIO, FOREIGN_RATIO, DELTA_T, FRAME_WIDTH, LOCAL_REF
     args = parse_args()
     if args.threshold is not None:
         OCCUPIED_RATIO = args.threshold
@@ -477,6 +575,8 @@ def main():
         FOREIGN_RATIO = args.foreign
     if args.delta is not None:
         DELTA_T = args.delta
+    if args.global_ref:
+        LOCAL_REF = False
 
     if not os.path.exists(args.spaces):
         print(f"Wala ang {args.spaces}. Padagana una ang select_spaces.py.")
@@ -535,7 +635,7 @@ def main():
 
         cv2.imshow("SmartPark", out)
         if show_debug:
-            cv2.imshow("Space Analysis", build_analysis_view(masks, scores, status))
+            show_analysis(build_analysis_view(masks, scores, status))
 
         # image = 30ms para dili mag-hog sa CPU; video = 1ms para dili madugangan ang kahinay
         key = cv2.waitKey(30 if static_image is not None else 1) & 0xFF
@@ -546,12 +646,18 @@ def main():
         elif key == ord("d"):
             show_debug = not show_debug
             if not show_debug:
-                cv2.destroyWindow("Space Analysis")
+                close_analysis()
         elif key == ord("s"):
             os.makedirs(SCREENSHOT_DIR, exist_ok=True)
             path = os.path.join(SCREENSHOT_DIR, datetime.now().strftime("smartpark_%Y%m%d_%H%M%S.png"))
             cv2.imwrite(path, out)
             print("Saved:", path)
+        elif key == ord("l"):
+            # draft labels gikan sa kasamtangan nga resulta; i-CHECK ug ayuha ang sayop nga mano-mano
+            draft = {str(sid): ("occupied" if status[sid] else "vacant") for sid in sorted(status)}
+            with open("labels_draft.json", "w", encoding="utf-8") as f:
+                json.dump(draft, f, indent=2)
+            print("Na-save ang labels_draft.json. Susiha ang matag space ug ayuha ang sayop, dayon i-rename ngadto sa labels.json.")
         elif key == ord("e"):
             if args.labels:
                 evaluate(status, args.labels, args.source, frame_no)
