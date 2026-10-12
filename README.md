@@ -4,7 +4,7 @@
 
 CSC 126 (Computer Vision) Midterm Project, Caraga State University, College of Computing and Information Sciences.
 
-**Team:** _add member names here (max 3)_
+**Team:**  Khaiel Aldren A. Nasani, Daryle John Ruta, Kenly N. Godiz
 
 ---
 
@@ -20,18 +20,25 @@ For every frame, and for every parking space we defined:
 
 1. **Stabilize the frame** (video only). The drone drifts in the wind, so each frame is aligned back to the first frame using ORB feature matching and RANSAC.
 2. **Warp the space.** The tilted parking slot is cut out with a perspective transform so every space becomes the same-size upright rectangle.
-3. **Collect two kinds of evidence** (the asphalt color is estimated locally, from the emptiest neighboring spaces, because wet and dry patches differ across a big lot):
-   - **Edge ratio:** adaptive thresholding and morphology find edges and texture. Cars have a lot of them, plain asphalt doesn't.
-   - **Foreign-color ratio:** pixels are compared to the asphalt color in Lab color space. This helps with dark or plain-roofed cars that don't have many edges.
-4. **Smooth and classify.** Scores are averaged over the last few frames so the overlay doesn't flicker. If either score passes its threshold, the space is **occupied**.
+3. **Measure the detail score.** A Sobel gradient finds how sharply brightness changes inside the slot, and that is averaged and divided by the slot's mean brightness. A car has windows, panel gaps and body lines, so it scores high; asphalt is smooth and scores low, even when it is wet and dark. Dividing by brightness means a dark car is not penalized for being dark.
+4. **Smooth and classify.** The score is averaged over the last few analyzed frames so the overlay doesn't flicker. Above the threshold (`--detail`), the space is **occupied**.
+
+### The earlier approach, kept for comparison
+
+Our first version classified on color and edges instead: an **edge ratio** from adaptive
+thresholding and morphology, plus a **foreign-color ratio** comparing each pixel to the local
+asphalt color in Lab space (estimated from the emptiest neighboring spaces, since wet and dry
+patches differ across a big lot). It worked on 50 slots but broke at 286, because dark wet asphalt
+and dark cars both read as "different from the surroundings". It is still in the code as
+`--rule classic`, and the Results section below shows how far behind it scores.
 
 ### CSC 126 laboratory topics used
 
 | Topic | Where it's used |
 |---|---|
 | **a. Image Operations** | resizing, grayscale, Gaussian and median blur |
-| **b. Image Segmentation** | adaptive thresholding, Lab color-distance thresholding, morphological open/close |
-| **d. Image Analysis and Transformation** | perspective warp of each space, pixel-ratio analysis, polygon overlays |
+| **b. Image Segmentation** | adaptive thresholding, Lab color-distance thresholding, morphological open/close (the `classic` rule) |
+| **d. Image Analysis and Transformation** | perspective warp of each space, Sobel gradient analysis, polygon overlays |
 | _extra_ | ORB feature matching + affine alignment to stabilize drone footage |
 
 ## Project structure
@@ -170,7 +177,7 @@ It prints accuracy, false positives and false negatives per frame, and flags spa
 
 The `FPS` counter under the dashboard shows what you're getting. To speed things up:
 
-1. **Press `d` to hide the Space Analysis window.** This is the biggest win: the edge, colour and asphalt-reference work only exists to draw those tiles, so with the window closed the program computes the detail score and nothing else — about 4 to 5 times less work per analysed frame. The occupied/vacant results are identical either way.
+1. **Press `d` to hide the Space Analysis window.** This is the biggest win: the edge, color and asphalt-reference work only exists to draw those tiles, so with the window closed the program computes the detail score and nothing else — about 4 to 5 times less work per analyzed frame. The occupied/vacant results are identical either way.
 2. Raise `--analyze-every` (for example 4). The overlay still follows the drone every frame, only the occupied/vacant decision refreshes less often.
 3. Don't use `--speed` unless you need it. Skipping frames makes motion look jumpy.
 4. Convert the raw 4K video to 1080p. Decoding 4K is slow, and this also makes the file small enough to commit:
