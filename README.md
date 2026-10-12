@@ -4,9 +4,7 @@
 
 CSC 126 (Computer Vision) Midterm Project, Caraga State University, College of Computing and Information Sciences.
 
-**Team:** Khaiel Aldren A. Nasani
-          Kenly N. Godiz
-          Daryle John Ruta
+**Team:** _add member names here (max 3)_
 
 ---
 
@@ -205,11 +203,31 @@ It draws a fake parking lot and writes `sample_inputs/lot_demo.jpg`, `spaces.jso
 
 ## Results
 
-<!-- Fill this in after the final evaluation run -->
+Evaluated against 286 parking spaces labeled by hand on one frame of the drone footage.
 
-| Frame / source | Spaces | Accuracy | Precision | Recall | F1 |
-|---|---|---|---|---|---|
-| _fill in_ | | | | | |
+**Feature selection** (`analyze_features.py`, 286 labeled spaces, 167 occupied / 119 vacant):
+
+| Feature | AUC | Best single-threshold accuracy |
+|---|---|---|
+| **detail** (Sobel gradient / brightness) | **1.000** | **100.0%** |
+| edge ratio | 0.993 | 96.5% |
+| dL (brightness difference) | 0.878 | 82.9% |
+| chroma | 0.869 | 80.1% |
+| foreign-color ratio | 0.820 | 85.7% |
+
+Texture was the only feature that separated occupied from vacant without a single error.
+Color and brightness, which our first approach relied on, topped out around 85%.
+
+**Multi-frame stability** (`evaluate_frames.py`, same labels applied to 12 frames across the video):
+
+| Metric | Value |
+|---|---|
+| Average accuracy | 98.5% |
+| Range | 96.5% - 99.3% |
+| Stabilizer | locked on all 12 frames |
+
+Note: the multi-frame test reuses one label set, so it measures stability over time rather
+than generalization to a different set of vehicles.
 
 Screenshots are in `screenshots/`.
 
