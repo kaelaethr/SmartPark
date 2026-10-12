@@ -4,7 +4,9 @@
 
 CSC 126 (Computer Vision) Midterm Project, Caraga State University, College of Computing and Information Sciences.
 
-**Team:** _add member names here (max 3)_
+**Team:** Khaiel Aldren A. Nasani
+          Kenly N. Godiz
+          Daryle John Ruta
 
 ---
 
