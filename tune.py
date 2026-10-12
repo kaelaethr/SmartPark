@@ -121,7 +121,13 @@ def main():
     f1, acc, prec, rec, d, fth, eth, wrong = results[0]
     print(f"\nSayop gihapon sa pinakamaayo ({len(wrong)}): {sorted(wrong)}")
     print(f"\nSulayi (classic):\npython smartpark.py --source {args.source} --rule classic --delta {d} --foreign {fth} --threshold {eth}")
-    best_d = sorted(detail_rows, key=lambda r: (r[0], r[1]), reverse=True)[0][4]
+    # kung daghan ang parehas ka maayo, kuhaa ang tunga-tunga nga threshold -- mas luwas
+    # kaysa sa utlanan, kay dili kaayo sensitibo sa gamay nga kausaban sa suga o noise
+    top = max(r[0] for r in detail_rows)
+    tied = sorted(r[4] for r in detail_rows if r[0] >= top - 1e-9)
+    best_d = tied[len(tied) // 2]
+    if len(tied) > 1:
+        print(f"(parehas ang resulta gikan sa {tied[0]} hangtod {tied[-1]}; gikuha ang tunga-tunga)")
     print(f"Sulayi (detail):\npython smartpark.py --source {args.source} --detail {best_d}")
 
 

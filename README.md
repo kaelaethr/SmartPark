@@ -134,7 +134,7 @@ Then run with `--labels labels.json`. For an image it evaluates automatically. F
 | `--spaces` | spaces file, default `spaces.json` |
 | `--labels` | manual labels file for evaluation |
 | `--rule detail` / `--rule classic` | how occupied is decided. `detail` (default) uses a texture score, `classic` uses the older edge and color rule |
-| `--detail 0.15` | cutoff for the detail score (default 0.15). Get the right number from `analyze_features.py` |
+| `--detail 0.15` | cutoff for the detail score. **Always set this yourself** — the 0.15 default is a placeholder. Get the right number from `evaluate_frames.py --sweep` |
 | `--threshold` | edge-ratio cutoff, classic rule only (default 0.12) |
 | `--foreign` | foreign-color-ratio cutoff, classic rule only (default 0.40) |
 | `--delta` | how different a pixel's color must be from the asphalt to count, classic rule only (default 14) |
@@ -164,15 +164,15 @@ python analyze_features.py --source sample_inputs/<video-name> --labels labels.j
 python evaluate_frames.py --source sample_inputs/<video-name> --labels labels.json --detail 0.20 --baseline-ids 26 43
 ```
 
-It prints accuracy, false positives and false negatives per frame, and flags spaces that are wrong again and again. If a car arrived or left between frames, the affected spaces will be wrong, so check those IDs in the video.
+It prints accuracy, false positives and false negatives per frame, and flags spaces that are wrong again and again. Add `--sweep` to compare many detail thresholds across all tested frames and get the best one, and `--save-images` to save each tested frame to `eval_frames/` with the wrong spaces outlined in magenta (FP = vacant but red, FN = car but green). If a car arrived or left between frames, the affected spaces will be wrong, so check those IDs in the video.
 
 ## If the video is choppy
 
 The `FPS` counter under the dashboard shows what you're getting. To speed things up:
 
-1. Raise `--analyze-every` (for example 4). The overlay still follows the drone every frame, only the occupied/vacant decision refreshes less often.
-2. Don't use `--speed` unless you need it. Skipping frames makes motion look jumpy.
-3. Press `d` to hide the Space Analysis window while you present.
+1. **Press `d` to hide the Space Analysis window.** This is the biggest win: the edge, colour and asphalt-reference work only exists to draw those tiles, so with the window closed the program computes the detail score and nothing else — about 4 to 5 times less work per analysed frame. The occupied/vacant results are identical either way.
+2. Raise `--analyze-every` (for example 4). The overlay still follows the drone every frame, only the occupied/vacant decision refreshes less often.
+3. Don't use `--speed` unless you need it. Skipping frames makes motion look jumpy.
 4. Convert the raw 4K video to 1080p. Decoding 4K is slow, and this also makes the file small enough to commit:
    ```bash
    ffmpeg -i DJI_0012.MOV -vf scale=1920:-2 -c:v libx264 -crf 20 sample_inputs/lot_1080.mp4

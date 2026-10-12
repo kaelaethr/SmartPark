@@ -82,14 +82,9 @@ def main():
     details = []        # [(frame, {sid: detail score})] para sa --sweep
     if args.save_images:
         os.makedirs("eval_frames", exist_ok=True)
-    idx = 1
-    while idx < max(targets):
-        ok, frame = cap.read()
-        if not ok:
-            break
-        idx += 1
-        if idx not in targets_set:
-            continue
+
+    def check(idx, frame):
+        """I-proseso ug i-score ang usa ka frame, dayon i-print ang linya."""
         out, status, scores, _ = sp.process_frame(frame, spaces, fresh_history(), state, stab,
                                                   args.vacant_ids, args.baseline_ids)
         details.append((idx, {sid: scores[sid][2] for sid in truth}))
@@ -110,6 +105,17 @@ def main():
                 cv2.putText(out, ("FP" if not truth[sid] else "FN"), (cx - 10, cy - 12),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 0, 255), 2)
             cv2.imwrite(os.path.join("eval_frames", f"frame_{idx:05d}.png"), out)
+
+    if 1 in targets_set:            # ang unang frame na-basa na sa ibabaw
+        check(1, first)
+    idx = 1
+    while idx < max(targets):
+        ok, frame = cap.read()
+        if not ok:
+            break
+        idx += 1
+        if idx in targets_set:
+            check(idx, frame)
     cap.release()
 
     if not results:
@@ -120,7 +126,7 @@ def main():
 
     # --- sweep sa detail thresholds sa tanang frames ---
     if args.sweep is not None:
-        thresholds = args.sweep or [round(x, 2) for x in np.arange(0.10, 0.301, 0.02)]
+        thresholds = args.sweep or [round(x, 2) for x in np.arange(0.06, 0.361, 0.02)]
         print("\nDetail threshold sweep (tanang frames):")
         print("threshold  avg-acc  min-acc  total FP  total FN")
         rows = []
@@ -139,6 +145,9 @@ def main():
         pick = tied[len(tied) // 2]
         print(f"Pinakamaayo: --detail {pick} (avg {top_avg:.2%})"
               + (f"; parehas ang resulta gikan sa {tied[0]} hangtod {tied[-1]}" if len(tied) > 1 else ""))
+        if pick <= min(thresholds) or pick >= max(thresholds):
+            print("  PASIDAAN: naa sa utlanan sa gisulayan nga range ang pinakamaayo. "
+                  "Sulayi ang mas lapad nga range, pananglitan --sweep 0.02 0.04 0.06 0.08 0.10")
 
     # mga space nga balik-balik nga sayop (lagmit mali ang label o naay problema sa space)
     counter = collections.Counter(sid for _, _, w in results for sid in w)

@@ -43,6 +43,13 @@ for row_y in (60, 330):                   # duha ka row
             cv2.rectangle(img, (x + 78, row_y + 30), (x + 84, row_y + 55), (15, 15, 15), -1)
         sid += 1
 
+# PASIDAAN: i-overwrite ani ang spaces.json ug labels.json. Pangutan-on una ang user
+# aron dili mawala ang tinuod nga gi-click nga spaces.
+for risky in ("spaces.json", "labels.json"):
+    if os.path.exists(risky):
+        if input(f"I-overwrite ang imong {risky}? Mawala ang sulod niini. [y/N] ").strip().lower() != "y":
+            raise SystemExit("Gi-kanselar. Padagana ni sa laing folder kung gusto nimo og demo data.")
+
 os.makedirs("sample_inputs", exist_ok=True)
 cv2.imwrite("sample_inputs/lot_demo.jpg", img)
 with open("spaces.json", "w") as f:

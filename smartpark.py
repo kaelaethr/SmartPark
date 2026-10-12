@@ -16,13 +16,19 @@ Mga topic gikan sa Laboratory nga gigamit:
     +  Frame stabilization (drone drift) -> ORB feature matching + RANSAC affine transform
 
 Pamaagi (matag space):
-    1. Kuhaa ang polygon sa space ug i-warp (perspective transform) isip tul-id nga rectangle
-    2. Grayscale + blur, dayon adaptive threshold -> mogawas ang edges/texture
-    3. Duha ka ebidensya:
-         EDGE ratio    = ratio sa puti nga pixels (daghan og edges ang sakyanan)
-         FOREIGN ratio = pila ka pixels ang lahi ang kolor sa aspalto (Lab color distance)
-       Ang FOREIGN ratio ang motabang sa mga sakyanan nga ngitngit/patag ang atop.
-    4. Kung taas ang EDGE o FOREIGN ratio -> OCCUPIED
+    1. I-align ang frame balik sa unang frame (stabilizer) kay mo-uyog ang drone
+    2. Kuhaa ang polygon sa space ug i-warp (perspective transform) isip tul-id nga rectangle
+    3. Kuwentahon ang DETAIL score: gradient energy (Sobel) nga gi-normalize sa brightness.
+       Ang sakyanan naay detalye (bintana, atop, gilid); ang aspalto -- bisan basa ug ngitngit --
+       hapsay ug patag.
+    4. Kung ang DETAIL score > DETAIL_T -> OCCUPIED        (default nga rule)
+
+    Ang daan nga rule (--rule classic) naggamit og EDGE ratio + FOREIGN kolor ratio.
+    Gibilin kini para sa comparison sa documentation; mas dali ni ma-fool sa basa nga aspalto.
+
+Ngano nga DETAIL ang gigamit: sa analyze_features.py, ang detail score ra ang nakalahi sa
+occupied ug vacant nga walay sayop (AUC 1.000) sa 286 ka na-label nga spaces; ang edge ug
+kolor nga features naabot ra og ~85%.
 
 Run:
     python select_spaces.py --source sample_inputs/lot.jpg     (una, i-define ang spaces)
@@ -270,9 +276,9 @@ def estimate_asphalt(lab_crops, edge_ratios, vacant_ids):
     - kung wala, kuhaa ang mga space nga pinakagamay ang EDGE ratio
     Median sa tanang pixels aron dili maapektohan sa gamay nga dumot/anino.
     """
-    if vacant_ids:
-        ids = [i for i in vacant_ids if i in lab_crops]
-    else:
+    ids = [i for i in (vacant_ids or []) if i in lab_crops]
+    if not ids:
+        # walay --vacant-ids (o sayop ang gihatag nga IDs) -> gamita ang pinakagamay og edges
         ordered = sorted(edge_ratios, key=edge_ratios.get)
         ids = ordered[:max(3, int(len(ordered) * VACANT_REF_FRACTION))]
     pixels = np.concatenate([lab_crops[i].reshape(-1, 3) for i in ids])
@@ -607,6 +613,30 @@ def extra_features(fmask, lab_crop, reference, gray_crop):
             "chroma_f": chroma_f, "dL": dL, "detail": detail}
 
 
+def analyze_detail_only(frame, spaces, history, state, baseline_ids=None):
+    """
+    PASPAS nga path para sa default nga rule: ang DETAIL score ra ang kuwentahon.
+    Ang edge, Lab kolor, asphalt reference ug foreign mask wala gamita sa 'detail' nga rule,
+    mao nga laktawan na kung dili abli ang Space Analysis window (mga 6x mas paspas).
+    Mo-return og (status, scores, masks) -- walay sulod ang masks kay walay ipakita.
+    """
+    gray = to_gray(frame)
+    status, scores = {}, {}
+    for sid, poly in spaces.items():
+        d_raw = detail_feature(warp_space(gray, poly))
+        # kung baseline ang space, i-cancel ang detail nga naa na didto (marking/mantsa)
+        base = state.get("baseline_detail", {}).get(sid)
+        d_now = max(0.0, d_raw - base) if base is not None else d_raw
+
+        hist = history[sid].setdefault("detail", deque(maxlen=SMOOTH_FRAMES))
+        hist.append(d_now)
+        d = sum(hist) / len(hist)
+
+        scores[sid] = (0.0, 0.0, d)
+        status[sid] = d > DETAIL_T
+    return status, scores, {}
+
+
 def analyze_frame(frame, spaces, history, state, vacant_ids=None, baseline_ids=None):
     """
     Ang bug-at nga bahin: analysis sa matag space (edges + kolor + classification).
@@ -645,6 +675,8 @@ def analyze_frame(frame, spaces, history, state, vacant_ids=None, baseline_ids=N
         grow = np.ones((5, 5), np.uint8)
         state["baseline"] = {sid: (lab_crops[sid].copy(), cv2.dilate(edge_mask[sid], grow), detail_raw[sid])
                              for sid in baseline_ids if sid in lab_crops}
+        # kopya para sa paspas nga path (detail ra ang gikinahanglan didto)
+        state["baseline_detail"] = {sid: detail_raw[sid] for sid in state["baseline"]}
     baselines = state.get("baseline", {})
 
     # 3. FOREIGN evidence + final classification
@@ -687,7 +719,7 @@ def analyze_frame(frame, spaces, history, state, vacant_ids=None, baseline_ids=N
 
 
 def process_frame(frame, spaces, history, state, stabilizer=None, vacant_ids=None,
-                  baseline_ids=None, analyze=True):
+                  baseline_ids=None, analyze=True, full=True):
     """
     Tibuok pipeline para sa usa ka frame.
     history = {id: {"edge": deque, "foreign": deque}} para sa smoothing.
@@ -696,6 +728,8 @@ def process_frame(frame, spaces, history, state, stabilizer=None, vacant_ids=Non
                    gamiton nga reference (cancel sa painted marking, mantsa, anino).
     analyze = False -> laktawan ang bug-at nga analysis ug gamiton ang katapusang resulta
               (para smooth ang video); ang stabilization ug drawing mo-padayon kada frame.
+    full    = False -> kung 'detail' ang rule, ang detail score ra ang kuwentahon (mas paspas).
+              Automatic ni kung sirado ang Space Analysis window.
     Mo-return og (annotated frame, status dict, scores dict, masks dict).
     """
     frame = resize_frame(frame)
@@ -707,7 +741,11 @@ def process_frame(frame, spaces, history, state, stabilizer=None, vacant_ids=Non
 
     # 1-3. analysis (kada N ka frames lang kung analyze_every > 1)
     if analyze or "last" not in state:
-        state["last"] = analyze_frame(frame, spaces, history, state, vacant_ids, baseline_ids)
+        # ang unang frame kanunay full, kay didto gikuha ang asphalt reference ug baseline
+        if full or RULE != "detail" or EXTRA_FEATURES or "last" not in state:
+            state["last"] = analyze_frame(frame, spaces, history, state, vacant_ids, baseline_ids)
+        else:
+            state["last"] = analyze_detail_only(frame, spaces, history, state, baseline_ids)
         state["analyzed"] = True
     else:
         state["analyzed"] = False
@@ -734,6 +772,10 @@ def main():
         DETAIL_T = args.detail
     # ayaw ipalapas ang analysis window sa screen
     ANALYSIS_VIEW_H = min(ANALYSIS_VIEW_H, int(screen_size()[1] * 0.72))
+
+    if args.rule == "detail" and args.detail is None:
+        print(f"Gigamit ang default nga --detail {DETAIL_T}. Kuhaa ang husto nga numero para sa imong video "
+              f"gamit ang: python evaluate_frames.py --source <video> --labels labels.json --sweep")
 
     if not os.path.exists(args.spaces):
         print(f"Wala ang {args.spaces}. Padagana una ang select_spaces.py.")
@@ -789,7 +831,8 @@ def main():
             # image = kanunay i-analyze; video = kada N ka frames
             do_analyze = static_image is not None or (frame_no - 1) % max(args.analyze_every, 1) == 0
             out, status, scores, masks = process_frame(
-                frame, spaces, history, state, stabilizer, args.vacant_ids, args.baseline_ids, do_analyze)
+                frame, spaces, history, state, stabilizer, args.vacant_ids, args.baseline_ids,
+                do_analyze, full=show_debug)
 
             # FPS (smoothed) -- ipakita sa ilawom sa dashboard
             now = time.time()
@@ -798,8 +841,8 @@ def main():
             cv2.putText(out, f"FPS: {fps:.0f}", (12, 168), cv2.FONT_HERSHEY_SIMPLEX, 0.5, WHITE, 1)
             cv2.putText(out, f"Frame: {raw_frame}", (12, 188), cv2.FONT_HERSHEY_SIMPLEX, 0.5, WHITE, 1)
 
-            # i-rebuild lang ang analysis grid kung bag-o ang analysis
-            if state.get("analyzed") or grid is None:
+            # i-rebuild lang ang analysis grid kung bag-o ang analysis ug naay masks
+            if masks and (state.get("analyzed") or grid is None):
                 grid = build_analysis_view(masks, scores, status)
 
             # sa image mode, auto-evaluate sa una nga frame kung naay labels
@@ -813,7 +856,7 @@ def main():
             cv2.moveWindow("SmartPark", 0, 0)            # ibutang sa top-left aron makita ang title bar
             print(f"Display scale: {disp_scale:.2f} (usba gamit ang --scale, o '-' ug '=' nga keys)")
         cv2.imshow("SmartPark", to_display(out, disp_scale))
-        if show_debug:
+        if show_debug and grid is not None:
             show_analysis(grid)
 
         # image = 30ms para dili mag-hog sa CPU; video = 1ms para dili madugangan ang kahinay
@@ -824,8 +867,11 @@ def main():
             paused = not paused
         elif key == ord("d"):
             show_debug = not show_debug
-            if not show_debug:
+            if show_debug:
+                state.pop("last", None)    # pugsa ang full analysis aron naay masks nga ipakita
+            else:
                 close_analysis()
+                grid = None
         elif key == ord("s"):
             os.makedirs(SCREENSHOT_DIR, exist_ok=True)
             path = os.path.join(SCREENSHOT_DIR, datetime.now().strftime("smartpark_%Y%m%d_%H%M%S.png"))
