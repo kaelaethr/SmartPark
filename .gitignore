@@ -14,3 +14,7 @@ evaluation_report.txt
 eval_yolo/
 runs/
 yolov8s.pt
+CARPK-2/
+outputs/
+*.bak
+best_local.pt
