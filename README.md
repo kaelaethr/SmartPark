@@ -2,7 +2,7 @@
 
 **A Computer Vision-Based Parking Space Occupancy Monitoring System Using Python and OpenCV**
 
-CSC 126 (Computer Vision) Midterm Project, Caraga State University, College of Computing and Information Sciences.
+CSC 126 (Computer Vision) Midterm and Final Project, Caraga State University, College of Computing and Information Sciences.
 
 **Team:**  Khaiel Aldren A. Nasani, Daryle John Ruta, Kenly N. Godiz
 
@@ -12,7 +12,7 @@ CSC 126 (Computer Vision) Midterm Project, Caraga State University, College of C
 
 SmartPark looks at a fixed-view parking lot (a photo or a recorded video, in our case drone footage) and tells you which spaces are taken and which are free. Each space gets a red (occupied) or green (vacant) overlay, and a dashboard in the corner shows the total number of spaces, how many are occupied, how many are vacant, and the occupancy percentage.
 
-It's a prototype built with classical OpenCV only. No machine learning, no sensors, no license-plate reading.
+The **midterm** version (`smartpark.py`) is built with classical OpenCV only: no machine learning, no sensors, no license-plate reading. The **final** version (`smartpark_yolo.py`) keeps the same slots, stabilizer and dashboard but finds the cars with a trained **YOLOv8s** detector; see [Final project](#final-project-yolov8-csc-126-final-option-1).
 
 ## How it works
 
@@ -45,7 +45,9 @@ and dark cars both read as "different from the surroundings". It is still in the
 
 ```
 .
-├── smartpark.py        # main program (monitor + dashboard + evaluation)
+├── smartpark.py        # midterm program (monitor + dashboard + evaluation)
+├── smartpark_yolo.py   # final: YOLOv8 inference + slot occupancy + comparison with the midterm rule
+├── SmartPark_YOLOv8_Final.ipynb  # final: Colab training notebook (dataset, training, metrics, testing)
 ├── select_spaces.py    # click tool to define the parking spaces
 ├── tune.py             # finds the best thresholds using your labels.json
 ├── evaluate_frames.py  # tests the same labels.json on many frames (checks drift and lighting)
@@ -80,11 +82,56 @@ is our own and was never used for training.
 pip install -r requirements.txt
 python smartpark_yolo.py --weights best.pt --source sample_inputs/lot_sample.mp4 --imgsz 1280
 python smartpark_yolo.py --weights best.pt --source sample_inputs/lot_sample.mp4 --labels labels.json \
-    --eval-frames 1 100 200 300 400 500 --baseline-ids 26 43 --imgsz 1280
+    --eval-frames 100 200 300 400 500 --baseline-ids 26 43 --imgsz 1280
 ```
 
 Use the `--imgsz` value the notebook prints in section 5 (it matches our car size to the training car
 size). On a laptop without a GPU, add `--detect-every 3` to keep the video smooth.
+
+Frame 1 is left out of the evaluation on purpose: it is the frame the `--baseline-ids` come from, so the
+midterm rule is right on those slots by construction there.
+
+**Keyboard controls (smartpark_yolo.py, live view)**
+
+| Key | Action |
+|---|---|
+| `SPACE` | pause / resume |
+| `s` | save a screenshot to `outputs/` |
+| `-` / `=` | make the display window smaller / larger |
+| `q` / `ESC` | quit |
+
+**Command-line options (smartpark_yolo.py)**
+
+| Option | What it does |
+|---|---|
+| `--weights best.pt` | trained weights (required) |
+| `--source` | video or image to test on (required) |
+| `--spaces` | slot polygons, default `spaces.json` |
+| `--imgsz 1280` | inference size; use the value the notebook prints in section 5 |
+| `--conf 0.25` | minimum confidence for a detection to count |
+| `--max-det 1000` | most boxes per frame (Ultralytics' default of 300 is too low for this lot) |
+| `--all-classes` | count every class, not only `car` |
+| `--detect-every 3` | run YOLO every 3rd frame only and reuse the boxes in between (faster on a CPU) |
+| `--speed 2` | process every 2nd video frame |
+| `--save out.mp4` | save the annotated video (`.mp4` / `.avi`) or image (`.jpg` / `.png`) |
+| `--no-show` | don't open a window (Colab, or saving only) |
+| `--show-conf` | print the confidence score on every box |
+| `--scale 0.7` | display window size |
+| `--no-stabilize` | turn off the drone drift correction |
+| `--labels labels.json --eval-frames 100 200 ...` | score YOLO and the midterm detail rule on those frames; annotated frames and `wrong_slots.json` go to `--eval-dir` (default `eval_yolo/`) |
+| `--detail 0.18` | midterm detail threshold used in the comparison |
+| `--baseline-ids 26 43` | midterm baseline slots used in the comparison |
+
+**Final results** *(fill in from the notebook run)*
+
+| | Value |
+|---|---|
+| Dataset version | CARPK, Roboflow version [n], [train / valid / test] images |
+| Model | YOLOv8s, [epochs run] of 30 epochs, imgsz 1024, best epoch [n] |
+| Test split: precision / recall | [ ] / [ ] |
+| Test split: mAP50 / mAP50-95 | [ ] / [ ] |
+| Speed on a Colab T4 (pre + inference + post) | [ ] ms per image |
+| Our footage, slot accuracy (frames 100–500) | YOLO [ ]% vs. midterm detail rule [ ]% |
 
 ## Setup
 

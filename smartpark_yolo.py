@@ -193,6 +193,7 @@ def run_eval(args, model, classes, spaces):
           f"detail rule threshold {args.detail}\n")
     print(f"{'Frame':<7}{'YOLO acc':>9}{'FP':>4}{'FN':>4}   {'Detail acc':>10}{'FP':>4}{'FN':>4}   cars  ms")
     rows = []
+    mistakes = {}   # {frame: {"FP": [ids], "FN": [ids]}}, saved for the notebook's error crops
     idx, frame = 1, first
     while True:
         if idx in targets:
@@ -206,6 +207,8 @@ def run_eval(args, model, classes, spaces):
             ya, yfp, yfn, ywrong = score(y_status, truth)
             da, dfp, dfn, _ = score(d_status, truth)
             rows.append((idx, ya, da))
+            mistakes[idx] = {"FP": [s for s in ywrong if not truth[s]],
+                             "FN": [s for s in ywrong if truth[s]]}
             print(f"{idx:<7}{ya:>8.1%}{yfp:>4}{yfn:>4}   {da:>9.1%}{dfp:>4}{dfn:>4}   "
                   f"{len(boxes):>4} {speed['inference']:>4.0f}")
             # save the frame with the YOLO mistakes outlined, for the video / documentation
@@ -225,11 +228,17 @@ def run_eval(args, model, classes, spaces):
         idx += 1
     cap.release()
 
+    skipped = sorted(set(targets) - {r[0] for r in rows})
+    if skipped:
+        print(f"Skipped {skipped}: the video ended at frame {idx}")
     if not rows:
         raise SystemExit("No frames were evaluated (video shorter than --eval-frames?).")
     ya = np.mean([r[1] for r in rows]); da = np.mean([r[2] for r in rows])
     print(f"\nAverage over {len(rows)} frames:  YOLO {ya:.1%}   |   midterm detail rule {da:.1%}")
-    print(f"Annotated frames saved to {args.eval_dir}/ (magenta = wrong slot)")
+    with open(os.path.join(args.eval_dir, "wrong_slots.json"), "w", encoding="utf-8") as fh:
+        json.dump(mistakes, fh, indent=1)
+    print(f"Annotated frames saved to {args.eval_dir}/ (magenta = wrong slot), "
+          f"wrong slot ids in {args.eval_dir}/wrong_slots.json")
 
 
 # ---------------------------------------------------------------
@@ -258,6 +267,8 @@ def run_live(args, model, classes, spaces):
         fps = (cap.get(cv2.CAP_PROP_FPS) or 25) / max(args.speed, 1)
         writer = cv2.VideoWriter(args.save, cv2.VideoWriter_fourcc(*"mp4v"), fps,
                                  (first.shape[1], first.shape[0]))
+        if not writer.isOpened():
+            raise SystemExit(f"Can't write video to {args.save} (use a .mp4 or .avi name)")
 
     show = not args.no_show
     disp_scale, paused, frame_no = None, False, 0
@@ -274,6 +285,7 @@ def run_live(args, model, classes, spaces):
                     break
                 frame = sp.resize_frame(frame)
             frame_no += 1
+            raw_no = (frame_no - 1) * max(args.speed, 1) + 1   # frame number in the source video
             locked = None
             if stab is not None and frame_no > 1:
                 frame, locked = stab.align(frame)
@@ -283,7 +295,7 @@ def run_live(args, model, classes, spaces):
                 boxes, speed = detect(model, frame, args.imgsz, args.conf, args.max_det, classes)
                 infer_ms = speed.get("inference", (time.time() - t) * 1000)
             status, _, outside = occupancy_from_boxes(boxes, slot_map, spaces)
-            out = render(frame, spaces, status, boxes, locked, outside, infer_ms, frame_no, args.show_conf)
+            out = render(frame, spaces, status, boxes, locked, outside, infer_ms, raw_no, args.show_conf)
             if writer is not None:
                 writer.write(out)
             if image_mode and args.save:
@@ -309,7 +321,7 @@ def run_live(args, model, classes, spaces):
             os.makedirs("outputs", exist_ok=True)
             path = os.path.join("outputs", datetime.now().strftime("yolo_%Y%m%d_%H%M%S.png"))
             cv2.imwrite(path, out)
-            print(f"Saved {path} (frame {frame_no})")
+            print(f"Saved {path} (frame {raw_no})")
         elif key == ord("-"):
             disp_scale = max(0.2, disp_scale * 0.9)
         elif key in (ord("="), ord("+")):
