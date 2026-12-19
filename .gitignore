@@ -10,3 +10,7 @@ evaluation_report.txt
 *DJI_0012.MOV
 !sample_inputs/*
 *DJI_0012.mp4
+# final project: generated outputs and auto-downloaded base weights
+eval_yolo/
+runs/
+yolov8s.pt

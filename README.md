@@ -58,6 +58,34 @@ and dark cars both read as "different from the surroundings". It is still in the
 └── screenshots/        # output screenshots
 ```
 
+## Final project: YOLOv8 (CSC 126 Final, Option 1)
+
+For the final we kept SmartPark and replaced the hand-made texture score with a trained **YOLOv8s**
+car detector. The midterm code is still here and still runs; the final adds:
+
+| File | What it is |
+|---|---|
+| `SmartPark_YOLOv8_Final.ipynb` | **Training code.** Colab notebook: Roboflow download, dataset exploration, YOLOv8s training, metrics and graphs, testing on our own footage |
+| `smartpark_yolo.py` | **Inference / application code.** Runs `best.pt` on our drone video, puts each detected car into the midterm slots, and scores it against our labels next to the midterm rule |
+
+**Dataset:** CARPK (Car Parking Lot Dataset), Roboflow Universe copy,
+<https://universe.roboflow.com/cars-0vtjs/carpk-317fw>, license CC BY 4.0. 1,448 top-down drone images
+of 4 parking lots. Original paper: Hsieh, Lin & Hsu, *Drone-based Object Counting by Spatially
+Regularized Regional Proposal Networks*, ICCV 2017. Our test footage (`sample_inputs/lot_sample.mp4`)
+is our own and was never used for training.
+
+**Run the final on a PC** (after downloading `best.pt` from the notebook):
+
+```bash
+pip install -r requirements.txt
+python smartpark_yolo.py --weights best.pt --source sample_inputs/lot_sample.mp4 --imgsz 1280
+python smartpark_yolo.py --weights best.pt --source sample_inputs/lot_sample.mp4 --labels labels.json \
+    --eval-frames 1 100 200 300 400 500 --baseline-ids 26 43 --imgsz 1280
+```
+
+Use the `--imgsz` value the notebook prints in section 5 (it matches our car size to the training car
+size). On a laptop without a GPU, add `--detect-every 3` to keep the video smooth.
+
 ## Setup
 
 You need **Python 3.9 or newer**. No webcam needed, the program just reads image and video files.
